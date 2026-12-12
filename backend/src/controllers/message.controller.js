@@ -1,102 +1,110 @@
 import User from "../models/user.model.js";
 import Message from "../models/message.model.js";
-import { UploadChatMedia, hasImageKitConfig } from "../lib/imagekit.js";
-import { getReceiverSocketId } from "../lib/socket.js";
+import { hasImageKitConfig, uploadChatMedia } from "../lib/imagekit.js";
+import { getReceiverSocketId, io } from "../lib/socket.js";
 
 export async function getUsersForSidebar(req, res) {
-    try {
-        const loggedInUserId = req.user._id; // Get the logged-in user's ID from the request object
-        const filteredUsers = await User.find({ _id: { $ne: loggedInUserId } }).select('-clerkId'); // Exclude the logged-in user from the results
-        res.status(200).json(filteredUsers);
+  try {
+    const loggedInUserId = req.user._id;
 
+    const filteredUsers = await User.find({ _id: { $ne: loggedInUserId } }).select("-clerkId");
 
-        const users = await User.find({}, 'name email'); // Fetch only name and email fields
-        res.status(200).json(users);
-    } catch (error) {
-        console.error("Error fetching users for sidebar:", error.message);
-        res.status(500).json({ error: "Internal server error" });
-    }
-}   
+    res.status(200).json(filteredUsers);
+  } catch (error) {
+    console.error("Error in getUsersForSidebar:", error.message);
+    res.status(500).json({ message: "Internal server error" });
+  }
+}
 
 export async function getConversationsForSidebar(req, res) {
-    try {
-        const loggedInUserId = req.user._id; // Get the logged-in user's ID from the request object
-        const conversations = await Message.aggregate([
-            { $match: { $or: [{ sender: loggedInUserId }, { receiver: loggedInUserId }] } },
-            { $group: { _id: { $cond: [{ $eq: ["$sender", loggedInUserId] }, "$receiver", "$sender"] }, lastMessageAt: { $max: "$createdAt" } } },
-            { $sort: { lastMessageAt: -1 } },
-            { $lookup: { from: "users", localField: "_id", foreignField: "_id", as: "user" } },
-            { $replaceRoot: { newRoot: { $first: "$user" } } },
-            { $project: {clerkId: 0}},
-        ]);
+  try {
+    const loggedInUserId = req.user._id;
 
-        res.status(200).json(conversations);
-    } catch (error) {
-        console.error("Error fetching conversations for sidebar:", error.message);
-        res.status(500).json({ error: "Internal server error" });
-    }
+    const conversations = await Message.aggregate([
+      // 1. Keep only the messages I sent or received.
+      { $match: { $or: [{ senderId: loggedInUserId }, { receiverId: loggedInUserId }] } },
+      // 2. Collapse them into one row per chat partner, noting our latest message time.
+      {
+        $group: {
+          // The partner is the other person on the message (not me).
+          _id: { $cond: [{ $eq: ["$senderId", loggedInUserId] }, "$receiverId", "$senderId"] },
+          lastMessageAt: { $max: "$createdAt" },
+        },
+      },
+      // 3. Put the most recent conversation at the top.
+      { $sort: { lastMessageAt: -1 } },
+      // 4. Look up each partner's user profile (comes back as an array).
+      { $lookup: { from: "users", localField: "_id", foreignField: "_id", as: "user" } },
+      // 5. Pull that profile out of the array and make it the document.
+      { $replaceRoot: { newRoot: { $first: "$user" } } },
+      // 6. Hide the private clerkId field from the result.
+      { $project: { clerkId: 0 } },
+    ]);
+
+    res.status(200).json(conversations);
+  } catch (error) {
+    console.error("Error in getConversationsForSidebar:", error.message);
+    res.status(500).json({ message: "Internal server error" });
+  }
 }
 
 export async function getMessages(req, res) {
-    try {
-        const { id: userToChatId } = req.params; // Get the ID of the user to chat with from the request parameters
-        const myId = req.user._id; // Get the logged-in user's ID from the request object
+  try {
+    const { id: userToChatId } = req.params;
+    const myId = req.user._id;
 
-        // Fetch messages between the logged-in user and the other user, sorted by creation date
-        const messages = await Message.find({
-            $or: [
-                { sender: myId, receiver: userToChatId },
-                { sender: userToChatId, receiver: myId }
-            ]
-        }).sort({ createdAt: 1 });
+    const messages = await Message.find({
+      $or: [
+        { senderId: myId, receiverId: userToChatId },
+        { senderId: userToChatId, receiverId: myId },
+      ],
+    }).sort({ createdAt: 1 });
 
-        res.status(200).json(messages);
-    } catch (error) {
-        console.error("Error fetching messages:", error.message);
-        res.status(500).json({ error: "Internal server error" });
-    }
+    res.status(200).json(messages);
+  } catch (error) {
+    console.error("Error in getMessages:", error.message);
+    res.status(500).json({ message: "Internal server error" });
+  }
 }
 
-export async function sendMessages(req, res) {
-    try {
-        const { id: receiverId } = req.params; // Get the ID of the user to send the message to from the request parameters
-        const { text } = req.body; // Get the message content from the request body
-        const senderId = req.user._id; // Get the logged-in user's ID from the request object
-        let imageUrl;
-        let videoUrl;
+export async function sendMessage(req, res) {
+  try {
+    const { text } = req.body;
+    const { id: receiverId } = req.params;
+    const senderId = req.user._id;
 
-        if(req.file) {
-            if(!hasImageKitConfig()) {
-                return res.status(500).json({ error: "ImageKit configuration is missing" });
-            }
+    let imageUrl;
+    let videoUrl;
 
-        const url = await uploadToImageKit(req.file);
-        if(req.file.mimetype.startsWith("image/")) imageUrl = url;
-        else videoUrl = url;
-        }
+    if (req.file) {
+      if (!hasImageKitConfig()) {
+        return res.status(500).json({ message: "Media upload is not configured" });
+      }
 
-        // Create a new message document and save it to the database
-        const newMessage = new Message({
-            senderId,
-            receiverId,
-            text,
-            imageUrl,
-            videoUrl,
-        });
-
-        await newMessage.save();
-
-        const receiverSocketId = getReceiverSocketId(receiverId);
-        //only send the message in realtime if user is online and has a socket connection
-        if (receiverSocketId) {
-            // Emit the new message to the receiver's socket
-            io.to(receiverSocketId).emit("newMessage", newMessage);
-        }
-        //implement real-time message sending using WebSocket or any other real-time communication method here if needed i.e socket.io, Pusher, etc.
-
-        res.status(201).json(newMessage);
-    } catch (error) {
-        console.error("Error sending message:", error.message);
-        res.status(500).json({ error: "Internal server error" });
+      const url = await uploadChatMedia(req.file);
+      if (req.file.mimetype.startsWith("video/")) videoUrl = url;
+      else imageUrl = url;
     }
+
+    const newMessage = new Message({
+      senderId,
+      receiverId,
+      text,
+      image: imageUrl,
+      video: videoUrl,
+    });
+
+    await newMessage.save();
+
+    const receiverSocketId = getReceiverSocketId(receiverId);
+    // only send the message in realtime if user is online
+    if (receiverSocketId) {
+      io.to(receiverSocketId).emit("newMessage", newMessage);
+    }
+
+    res.status(201).json(newMessage);
+  } catch (error) {
+    console.error("Error in sendMessage:", error.message);
+    res.status(500).json({ message: "Internal server error" });
+  }
 }

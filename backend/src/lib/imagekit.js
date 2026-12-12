@@ -12,7 +12,7 @@ function createFileName(originalName = "upload") {
     return `chat-/${Date.now()}-${safeName}`;
 }
 
-async function UploadChatMedia(file) {
+async function uploadChatMedia(file) {
     const fileName = createFileName(file.originalname);
     const result = await imagekit.upload({
         file: await toFile(file.buffer, fileName, { type: file.mimetype}),
@@ -22,4 +22,4 @@ async function UploadChatMedia(file) {
     return result.url;
 }
 
-export { hasImageKitConfig, UploadChatMedia };
+export { hasImageKitConfig, uploadChatMedia };

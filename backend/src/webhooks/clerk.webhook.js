@@ -13,7 +13,7 @@ router.post("/", async (req, res) => {
   }
 
   const payload = Buffer.isBuffer(req.body) ? req.body.toString("utf-8") : String(req.body);
-  const request = new Request("http://internal/webhooks/clerks", {
+  const request = new Request("http://internal/webhooks/clerk", {
     method: "POST",
     headers: new Headers(req.headers),
     body: payload,
@@ -31,9 +31,9 @@ router.post("/", async (req, res) => {
         clerkId: u.id,
         email,
         fullName,
-        profileImageUrl: u.profile_image_url,
+        profilePic: u.image_url
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true }
+      { upsert: true, new: true, setDefaultsOnInsert: true },
     );
   }
 if (evt.type === "user.deleted") {
